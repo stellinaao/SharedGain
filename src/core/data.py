@@ -153,9 +153,8 @@ def load_sess(
     )
 
     # add svds
-    # probably an issue with the mask and the lengths not being the same
     if add_svd:
-        svds_df = get_svd_df(
+        svds_df, trial_data = get_svd_df(
             subj_id,
             sess_id,
             trial_data,
@@ -489,6 +488,11 @@ def get_svd_df(
     trial_start = session_data["events"]["event_timestamps"][0]
     movie_frame = session_data["events"]["event_timestamps"][1]
 
+    # to handle sessions where ttls were acquired before labcams started
+    if max(np.diff(movie_frame)) > 0.1:
+        movie_frame = movie_frame[np.argmax(np.diff(movie_frame)) + 1 :]
+        trial_data.drop(index=trial_data.index[0], axis=0, inplace=True)
+
     movements = np.load(
         DATA_DIR
         / subj_id
@@ -499,7 +503,10 @@ def get_svd_df(
     ).item()
 
     # orthogonalize
-    svds_orthogonalized = orthogonalize(movements, trial_data, movie_frame)
+    print("HI")
+    # svds_orthogonalized = orthogonalize(movements, trial_data, movie_frame)
+    svds_orthogonalized = movements["SVT"]
+    print("hai")
 
     frame_trial_idxs = get_event_trial_idxs(
         trial_start,
@@ -528,7 +535,7 @@ def get_svd_df(
 
         svd_df = pd.DataFrame({f"SVD_{i}": list(svd_tavg[:, :, i]) for i in range(200)})
 
-    return svd_df
+    return svd_df, trial_data
 
 
 def get_licks_df(subj_id, sess_id, trial_data, session_data, **trial_idx_kwargs):
