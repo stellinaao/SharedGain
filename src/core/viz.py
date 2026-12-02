@@ -491,6 +491,7 @@ def plot_kdes(
         raise ValueError("norm can be either 'linear' or 'log'")
 
     colors = plt.get_cmap(cmap)(np.linspace(0, 1, len(data)))
+    print("hai")
 
     for (data_label, data_vals), default_color in zip(data.items(), colors):
         if not do_sem:
@@ -498,6 +499,7 @@ def plot_kdes(
             y = kde(x)
             y_sem = None
         else:
+            print("hai")
             kde = None
             ys = np.array(
                 [

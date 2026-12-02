@@ -503,10 +503,8 @@ def get_svd_df(
     ).item()
 
     # orthogonalize
-    print("HI")
     # svds_orthogonalized = orthogonalize(movements, trial_data, movie_frame)
     svds_orthogonalized = movements["SVT"]
-    print("hai")
 
     frame_trial_idxs = get_event_trial_idxs(
         trial_start,

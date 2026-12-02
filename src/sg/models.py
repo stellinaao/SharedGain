@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from typing import Type
 
-from sklearn.linear_model import RidgeCV
+from sklearn.linear_model import RidgeCV, LassoCV
 from sklearn.model_selection import KFold
 from sklearn.metrics import r2_score
 
@@ -32,6 +32,70 @@ from squiggs.renderers import (
     PETHRasterRenderer,
 )
 from utils.paths import FIGURES_DIR
+from joblib import Parallel, delayed
+from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.model_selection import check_cv
+from sklearn.utils.validation import check_is_fitted, validate_data
+
+
+class LassoCV2D(RegressorMixin, BaseEstimator):
+    def __init__(
+        self,
+        alphas=None,
+        *,
+        n_alphas=20,
+        fit_intercept=True,
+        cv=None,
+        max_iter=1000,
+        tol=1e-4,
+        n_jobs=None,
+    ):
+        self.alphas = alphas
+        self.n_alphas = n_alphas
+        self.fit_intercept = fit_intercept
+        self.cv = cv
+        self.max_iter = max_iter
+        self.tol = tol
+        self.n_jobs = n_jobs
+
+    def _fit_target(self, X, y, splits):
+        m = LassoCV(
+            alphas=self.alphas,
+            n_alphas=self.n_alphas,
+            fit_intercept=self.fit_intercept,
+            cv=splits,
+            max_iter=self.max_iter,
+            tol=self.tol,
+            n_jobs=1,
+        ).fit(X, y)
+        return m.alpha_, m.intercept_, m.coef_, -m.mse_path_.mean(axis=1).min()
+
+    def fit(self, X, Y):
+        X, Y = validate_data(self, X, Y, multi_output=True, y_numeric=True)
+        y_1d = Y.ndim == 1
+        Y = Y.reshape(len(Y), -1)
+
+        # materialize the splits once so every target sees identical folds
+        splits = list(check_cv(self.cv).split(X))
+
+        res = Parallel(n_jobs=self.n_jobs)(
+            delayed(self._fit_target)(X, Y[:, j], splits) for j in range(Y.shape[1])
+        )
+        alpha, intercept, coef, score = map(np.array, zip(*res))
+
+        if y_1d:  # match RidgeCV's shapes for a 1D y
+            alpha, intercept, coef, score = alpha[0], intercept[0], coef[0], score[0]
+
+        self.alpha_ = alpha  # (n_targets,)
+        self.intercept_ = intercept  # (n_targets,)
+        self.coef_ = coef  # (n_targets, n_features)
+        self.best_score_ = score  # (n_targets,)
+        return self
+
+    def predict(self, X):
+        check_is_fitted(self)
+        X = validate_data(self, X, reset=False)
+        return X @ self.coef_.T + self.intercept_
 
 
 class Encoder:
@@ -68,6 +132,8 @@ class Encoder:
             self.num_svd = kwargs.pop("num_svd", 10)
         self.add_licks = kwargs.pop("add_licks", False)
         self.do_ohe = kwargs.pop("do_ohe", False)
+
+        self.lasso = kwargs.pop("lasso", False)
 
         self.n = kwargs.pop("n", None)
         self.full_trial = kwargs.pop("full_trial", False)
@@ -206,12 +272,17 @@ class Encoder:
         ):
             self.baseline_predict(robs=baseline_robs)
 
-        self.encoder = RidgeCV(
-            alphas=np.logspace(
-                -self.max_reg, self.max_reg, 2 * self.max_reg + 1, base=10
-            ),
-            alpha_per_target=True,
-        ).fit(self.tvs, self.robs - self.robs_predict["baseline"])
+        if self.lasso:
+            self.encoder = LassoCV2D(n_jobs=-1, cv=3, tol=1e-3).fit(
+                self.tvs, self.robs - self.robs_predict["baseline"]
+            )
+        else:
+            self.encoder = RidgeCV(
+                alphas=np.logspace(
+                    -self.max_reg, self.max_reg, 2 * self.max_reg + 1, base=10
+                ),
+                alpha_per_target=True,
+            ).fit(self.tvs, self.robs - self.robs_predict["baseline"])
 
         self.encoder_weights = self.encoder.coef_
 
@@ -240,12 +311,17 @@ class Encoder:
         dm, robs = io
 
         if model is None:
-            model = RidgeCV(
-                alphas=np.logspace(
-                    -self.max_reg, self.max_reg, 2 * self.max_reg + 1, base=10
-                ),
-                alpha_per_target=True,
-            ).fit(dm[train_idxs], robs[train_idxs])
+            if self.lasso:
+                model = LassoCV2D(n_jobs=-1, cv=3, tol=1e-3).fit(
+                    dm[train_idxs], robs[train_idxs]
+                )
+            else:
+                model = RidgeCV(
+                    alphas=np.logspace(
+                        -self.max_reg, self.max_reg, 2 * self.max_reg + 1, base=10
+                    ),
+                    alpha_per_target=True,
+                ).fit(dm[train_idxs], robs[train_idxs])
         return model.predict(dm[test_idxs]), model
 
     def _get_predictions_encoder(
@@ -260,15 +336,22 @@ class Encoder:
         if baseline_predict is None:
             baseline_predict = baseline_model.predict(tents)
 
-        encoder = RidgeCV(
-            alphas=np.logspace(
-                -self.max_reg, self.max_reg, 2 * self.max_reg + 1, base=10
-            ),
-            alpha_per_target=True,
-        ).fit(
-            tvs[train_idxs],
-            robs[train_idxs] - baseline_predict[train_idxs],
-        )
+        if self.lasso:
+            encoder = LassoCV2D(n_jobs=-1, cv=3, tol=1e-3).fit(
+                tvs[train_idxs],
+                robs[train_idxs] - baseline_predict[train_idxs],
+            )
+
+        else:
+            encoder = RidgeCV(
+                alphas=np.logspace(
+                    -self.max_reg, self.max_reg, 2 * self.max_reg + 1, base=10
+                ),
+                alpha_per_target=True,
+            ).fit(
+                tvs[train_idxs],
+                robs[train_idxs] - baseline_predict[train_idxs],
+            )
 
         return baseline_predict[test_idxs] + encoder.predict(tvs[test_idxs]), encoder
 
